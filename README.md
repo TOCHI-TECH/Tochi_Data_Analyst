@@ -17,7 +17,7 @@ I'm Tochi, an aspiring data analyst building practical skills in Python, Pandas,
 - Responsive layout for desktop, tablet, and mobile
 - Dark visual theme with a data-inspired hero graphic
 - Project, skills, about, and contact sections
-- Four standalone project case-study pages, each with its own URL
+- Five standalone project case-study pages, each with its own URL
 - Direct links from the portfolio project cards to individual case studies
 - Links to the GitHub repository and profile
 - Single HTML file; no build tools or dependencies required
