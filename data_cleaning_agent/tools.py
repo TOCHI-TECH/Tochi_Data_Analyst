@@ -27,14 +27,21 @@ MAX_LIST = 40  # longest list of rows we send back to Claude in one answer
 # ---------------------------------------------------------------- helpers
 
 def _is_blank(v) -> bool:
-    return v is None or (isinstance(v, str) and v.strip() == "")
+    return (v is None or (isinstance(v, float) and v != v)  # v != v is only true for NaN
+            or (isinstance(v, str) and v.strip() == ""))
+
+
+def _apply(s: pd.Series, fn) -> pd.Series:
+    """Like s.map(fn), but keeps empty cells as None (pandas would turn them into NaN)."""
+    return pd.Series([fn(v) for v in s], index=s.index, dtype=object)
 
 
 def _is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-_NUM_TEXT = re.compile(r"^[₦$£€]?\s*-?[\d,]*\.?\d+\s*$")
+_CURRENCY = r"(?:[₦$£€]|NGN|USD|GBP|EUR)"
+_NUM_TEXT = re.compile(rf"^{_CURRENCY}?\s*-?[\d,]*\.?\d+\s*$", re.I)
 
 
 def _text_to_number(v):
@@ -44,7 +51,7 @@ def _text_to_number(v):
     s = v.strip()
     if not s or not _NUM_TEXT.match(s):
         return None
-    s = re.sub(r"[₦$£€,\s]", "", s)
+    s = re.sub(rf"{_CURRENCY}|[,\s]", "", s, flags=re.I)
     try:
         n = float(s)
     except ValueError:
@@ -62,6 +69,11 @@ def _kind(v) -> str:
     if isinstance(v, str):
         return "number stored as text" if _text_to_number(v) is not None else "text"
     return type(v).__name__
+
+
+def _changed(old: pd.Series, new: pd.Series) -> int:
+    """Count cells whose value really changed (pandas treats None != None as True)."""
+    return sum(1 for a, b in zip(old, new) if not (a is b or a == b))
 
 
 def _show(v):
@@ -270,10 +282,11 @@ class Workbook:
             q1, q3 = n.quantile(0.25), n.quantile(0.75)
             lo, hi = q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)
             bad = n[(n < lo) | (n > hi) | (n < 0)]
-            out["normal_range"] = [round(lo, 2), round(hi, 2)]
+            out["normal_range"] = [round(float(lo), 2), round(float(hi), 2)]
             out["negative_values"] = int((n < 0).sum())
             out["outliers"] = [{"excel_row": int(df.at[i, "_row"]), "value": nums[i]}
                                for i in bad.index[:MAX_LIST]]
+            out["outlier_count"] = int(len(bad))
         if len(dates):
             today = datetime.now()
             future = dates[dates.map(lambda d: d > today)]
@@ -305,20 +318,20 @@ class Workbook:
         df = self._table(sheet)
         if fix == "text_to_number":
             s = self._column(sheet, column)
-            conv = s.map(_text_to_number)
-            n = int(conv.notna().sum())
-            df[column] = s.where(conv.isna(), conv)
+            new = _apply(s, lambda v: v if _text_to_number(v) is None else _text_to_number(v))
+            n = _changed(s, new)
+            df[column] = new
         elif fix == "trim_spaces":
             s = self._column(sheet, column)
-            new = s.map(lambda v: re.sub(r"\s+", " ", v.strip()) if isinstance(v, str) else v)
-            n = int((new != s).sum())
+            new = _apply(s, lambda v: re.sub(r"\s+", " ", v.strip()) if isinstance(v, str) else v)
+            n = _changed(s, new)
             df[column] = new
         elif fix == "standardise_values":
             s = self._column(sheet, column)
             if not mapping:
                 return "standardise_values needs a mapping like {'male': 'Male', 'M': 'Male'}"
-            new = s.map(lambda v: mapping.get(v, v) if isinstance(v, str) else v)
-            n = int((new != s).sum())
+            new = _apply(s, lambda v: mapping.get(v, v) if isinstance(v, str) else v)
+            n = _changed(s, new)
             df[column] = new
         elif fix == "remove_duplicate_rows":
             cols = columns or [c for c in df.columns if c != "_row"]
